@@ -1,87 +1,109 @@
 # drawing-procurement：圖面 → 採購文件自動化
 
-```
-Temp/ (PNG + 文字層 + CAD CSV)
-   │  claude -p（依 CLAUDE.md 解析）
-   ▼
-Output/parsed_data.json
-   │  python export_docs.py（Schema 驗證 + 業務規則檢核 → 產檔）
-   ▼
-Excel 採購總表（永遠產出，含「待確認清單」）
-ERP 匯入 CSV（只有 PASS 或 --force 才產出；需確認品項一律排除）
-RFQ PDF ×N（依供應商分類；--force 時標示草稿）
-```
+把這個資料夾整個複製成 `C:\AutoProcurement\`（Mac/Linux：`~/AutoProcurement/`）即可使用。
 
-## 檔案
-
-| 檔案 | 用途 |
-|---|---|
-| `CLAUDE.md` | 給 Claude Code 的解析規範（headless 執行時自動載入） |
-| `schema/parsed_data.schema.json` | JSON 結構契約（LLM 輸出與 Python 檢核共用） |
-| `export_docs.py` | 檢核 + 產出 Excel / ERP CSV / RFQ PDF |
-| `templates/company.json` | RFQ 抬頭、聯絡人、報價條款 |
-| `examples/parsed_data.sample.json` | 範例（刻意含錯誤，用來示範檢核） |
+```
+C:\AutoProcurement\
+├─ CLAUDE.md                    Claude 解析規範（cwd 在此資料夾時自動載入）
+├─ erp_master_items.csv         ERP 料號主檔（自行放入；格式見 erp_master_items.sample.csv）
+├─ run_job.py                   ★ 單一入口：n8n 只呼叫這支
+├─ preprocess_pdf.py            PDF → 總覽圖 + 切塊圖 + 文字層
+├─ preprocess_dwg.py            DWG/DXF → 圖塊數量 CSV（程式計數）+ 渲染圖
+├─ export_docs.py               檢核 + 產出 Excel / ERP CSV / RFQ PDF
+├─ schema\parsed_data.schema.json
+├─ templates\company.json       RFQ 抬頭、聯絡人、報價條款
+├─ templates\erp_columns.json   ERP 匯入欄位對照（複製 erp_columns.example.json 修改）
+├─ 01_Input\    監控資料夾：採購人員把 DWG / PDF 丟這裡
+├─ 02_Temp\     前處理暫存（每件一個子資料夾，成功後自動清空）
+├─ 03_Output\   每件一個子資料夾：parsed_data.json、Excel、ERP CSV、RFQ PDF
+└─ 04_Archive\  原始圖檔歸檔（YYYYMM\ 成功；_failed\ 失敗）＋ processed.jsonl 處理紀錄
+```
 
 ## 安裝
 
 ```bash
-pip install openpyxl reportlab jsonschema
+pip install pymupdf ezdxf openpyxl reportlab jsonschema
 ```
 
-RFQ PDF 需要中文字型。Windows 會自動找 `C:/Windows/Fonts/msjh.ttc`（微軟正黑體）；NAS / Docker 版 n8n 請安裝 Noto CJK，或用 `--font` 或環境變數 `RFQ_FONT` 指定字型路徑。
+- 讀 `.dwg` 需要另外安裝免費的 [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter)。`.dxf` 不需要。
+- RFQ PDF 用的中文字型會自動尋找；Windows 會找到微軟正黑體。
 
-## n8n 節點設定（修正版流程）
+## n8n：只要 4 個節點
 
-**節點 4：呼叫 Claude Code**（工作目錄設為本資料夾）
+```
+[1 Local File Trigger] → [2 Execute Command: run_job.py] → [3 IF status] → [4A/4B/4C 通知]
+```
+
+**1. Local File Trigger**
+- Trigger On 設為 `Changes Involving a Specific Folder`，路徑 `C:\AutoProcurement\01_Input`，Watch for 設為 `File Added`。
+- 如果 01_Input 在 NAS 或網路磁碟上，請打開 Options 裡的 `Use Polling`。網路磁碟的檔案事件不可靠，沒開 polling 會漏觸發。
+
+**2. Execute Command**
 
 ```bash
-claude -p "請讀取 ./Temp/ 內的圖面與資料，依照 CLAUDE.md 規範解析並輸出 JSON 至 ./Output/parsed_data.json" --allowedTools "Read,Write" --output-format json --max-turns 30
+python "C:\AutoProcurement\run_job.py" "{{ $json.path }}" --required-date 2027-01-15 --exit-zero
 ```
 
-- 拿掉 `Bash`：解析不需要執行指令，給了只會擴大誤操作面。
-- `--output-format json` 的 stdout 是 Claude Code 的執行摘要（含 `is_error`、費用），**不是**採購 JSON；採購資料以 `./Output/parsed_data.json` 為準。
+- 不需要 Wait 節點。run_job 會等檔案大小穩定才開始，網路磁碟複製大檔時 3 秒不一定夠。
+- 不需要 Switch 節點。run_job 會依副檔名自動分流。
+- 不需要在 n8n 設 Concurrency。run_job 有排隊鎖，同時丟 50 個檔也只會一件一件處理，不會互相覆蓋 02_Temp。
+- `--exit-zero`：失敗時也照常結束，讓 IF 節點走 ERROR 分支發通知，而不是讓節點直接報錯中斷。
 
-**節點 5：執行檢核與產檔**（取代原本對 JSON 字串搜尋「待確認」的 IF 判斷）
+**3. IF / Switch**：判斷 `{{ JSON.parse($json.stdout).status }}`
 
-```bash
-python export_docs.py -i ./Output/parsed_data.json -o ./Output --default-required-date {{$json.required_date}}
-```
-
-stdout 只有一行 JSON：
-
-```json
-{"status": "PASS | NEED_REVIEW | ERROR", "files": {...}, "issues": [...], "counts": {...}}
-```
-
-**節點 6：IF**：判斷 `{{ JSON.parse($json.stdout).status }}`
-- `PASS`：Excel、ERP CSV、RFQ 都已產出，進入下一步發送。
-- `NEED_REVIEW`：只產出 Excel，把 `files.excel` 夾帶在通知裡寄給採購；「待確認清單」分頁可以直接轉給設計單位回覆。
-- `ERROR`：通知管理者（JSON 壞掉、找不到檔案、字型缺失等）。
-
-退出碼：PASS 與 NEED_REVIEW 都回傳 0（避免 n8n 把「需確認」當成節點錯誤）；輸入或產檔錯誤回傳 1。加上 `--strict-exit` 時，NEED_REVIEW 會回傳 2。
-
-## 檢核層級
-
-| 層級 | 意義 | 影響 |
+| status | 意義 | 建議動作 |
 |---|---|---|
-| BLOCK | 關鍵欄位待確認、Schema 錯誤、重量算不對、項次重複 | 不進 RFQ、不進 ERP |
-| REVIEW | 疑問清單、旗標不一致、領域規則（例：F10T 熱浸鍍鋅） | 狀態為 NEED_REVIEW；不進 ERP |
-| WARN | ERP 料號未對應、理論重量、同心度標註、日期由參數帶入 | 只提醒 |
+| `PASS` | 全部通過，Excel、ERP CSV、RFQ 都已產出 | 通知採購：ERP 匯入檔與詢價單已就緒 |
+| `NEED_REVIEW` | 有待確認項目，只產出 Excel（含「待確認清單」分頁） | 通知採購人工覆核，附上 Excel |
+| `DUPLICATE` | 同內容的檔案已處理過，已略過（省 API 費用） | 可不通知 |
+| `ERROR` | 前處理、Claude 或產檔失敗；原始檔移到 `04_Archive\_failed` | 通知管理者 |
 
-## 其他參數
+**4. 通知內文**直接用 `{{ JSON.parse($json.stdout).notify_text }}`，已經排好格式，包含圖號、問題清單、檔案位置和本次 Claude 費用。
+
+## 部署注意事項
+
+1. **n8n 2.0 以後**，Execute Command 和 Local File Trigger 節點預設是停用的。要用環境變數 `NODES_EXCLUDE` 重新啟用，細節請以您所用版本的 n8n 文件為準。
+2. **用 Windows 服務方式執行 n8n 時**，服務帳號通常和您登入的帳號不同，讀不到您用 `claude` 登入的憑證。無人值守的環境建議改設 `ANTHROPIC_API_KEY` 環境變數，費用另計。
+3. **Docker 版 n8n** 的容器裡沒有 `claude` 和 `python`，需要自己做 image，或改用本機安裝的 n8n。
+4. **費用參考**：實測一張 A3 鋼構圖（1 張總覽 + 切塊、3 個品項）約 70 秒、US$0.5。A1 圖紙會切成 12 塊，費用和時間大約按比例增加。`preprocess_pdf.py --max-pages` 預設 30 頁，超過會拒收。
+
+## 單獨使用各腳本
 
 ```bash
-python export_docs.py --validate-only
+python preprocess_pdf.py 01_Input\A-102.pdf --out 02_Temp\test
 ```
 
 ```bash
-python export_docs.py --force
+python preprocess_dwg.py 01_Input\E-201.dwg --out 02_Temp\test --oda "C:\Program Files\ODA\ODAFileConverter\ODAFileConverter.exe"
 ```
 
 ```bash
-python export_docs.py --erp-encoding cp950
+python export_docs.py -i 03_Output\<工作編號>\parsed_data.json -o 03_Output\<工作編號> --validate-only
 ```
 
-- `--validate-only`：只做檢核，不產檔。
-- `--force`：人工確認後仍要先發草稿詢價時使用。
-- `--erp-encoding cp950`：給只吃 Big5 的舊版 ERP 使用。
+```bash
+python run_job.py 01_Input\A-102.pdf --fixture examples\parsed_data.sample.json
+```
+
+最後一個指令用 `--fixture` 跳過 Claude、直接套用一份現成的 JSON，用來測試整條流程，不花 API 費用。
+
+## export_docs.py 的檢核層級
+
+| 層級 | 例子 | 影響 |
+|---|---|---|
+| BLOCK | 規格/材質/數量待確認、JSON 格式錯誤、總重 ≠ 數量×單重、料號不在 ERP 主檔、項次重複 | 不進 RFQ、不進 ERP |
+| REVIEW | 疑問清單、解析端標記 NEED_REVIEW、F10T 熱浸鍍鋅、鋼構件重量未知 | 狀態為 NEED_REVIEW；不進 ERP |
+| WARN | 料號未對應、理論重量、非鋼構件重量未知、同心度標註、需求日期由參數帶入 | 只提醒 |
+
+## ERP 匯入欄位
+
+把 `templates/erp_columns.example.json` 複製成 `templates/erp_columns.json`，依您 ERP 的實際欄位修改，不必改程式。每個欄位可以是：
+
+- `"source": "<欄位>"`：任何 bom_items 欄位，或以下虛擬欄位：
+  - `drawing_no`：圖號
+  - `spec_full`：規格 / 材質 / 表面處理合併
+  - `supplier_code`：供應商分類代碼
+  - `date_slash`：日期 2027/01/15
+  - `date_compact`：日期 20270115
+  - `erp_code_or_blank`：料號，待對應時留空
+- `"const": "NTD"`：固定值

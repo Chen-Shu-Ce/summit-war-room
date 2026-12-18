@@ -44,6 +44,10 @@ WEIGHT_TOLERANCE = 0.005  # 數量×單重 與 總重 允許 0.5% 誤差（四�
 HERE = Path(__file__).resolve().parent
 DEFAULT_SCHEMA = HERE / "schema" / "parsed_data.schema.json"
 DEFAULT_CONFIG = HERE / "templates" / "company.json"
+DEFAULT_ERP_COLUMNS = HERE / "templates" / "erp_columns.json"
+DEFAULT_MASTER = HERE / "erp_master_items.csv"
+MASTER_CODE_COLUMNS = ["料號", "品號", "item_code", "erp_item_code", "ItemCode", "PartNo"]
+MASTER_NAME_COLUMNS = ["品名", "item_name", "ItemName", "名稱"]
 
 # 中文字型：依序嘗試，Windows / macOS / Linux / NAS 常見路徑。可用 --font 覆寫。
 FONT_CANDIDATES = [
@@ -146,6 +150,41 @@ def domain_rules(item, rep: Report):
                 "建議確認檢驗方式（ISO 1101 仍保留）。")
 
 
+def load_master(path: Path):
+    """讀 ERP 料號主檔，回傳 {料號: 品名}。自動辨識 UTF-8 / Big5 與料號欄名。"""
+    if not path or not Path(path).exists():
+        return None
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError(f"無法判斷主檔編碼：{path}")
+    rows = list(csv.DictReader(text.splitlines()))
+    if not rows:
+        return {}
+    cols = rows[0].keys()
+    code_col = next((c for c in MASTER_CODE_COLUMNS if c in cols), None)
+    if code_col is None:
+        raise ValueError(f"主檔找不到料號欄（可用欄名：{', '.join(MASTER_CODE_COLUMNS)}）")
+    name_col = next((c for c in MASTER_NAME_COLUMNS if c in cols), None)
+    return {r[code_col].strip(): (r.get(name_col) or "").strip() for r in rows if r.get(code_col)}
+
+
+def master_validate(data, master: dict, rep: Report):
+    """LLM 可能編出看起來合理但不存在的料號：主檔查無此號一律阻擋。"""
+    for it in data.get("bom_items", []):
+        code = str(it.get("erp_item_code", "")).strip()
+        if code in ("", UNMAPPED, PENDING):
+            continue
+        if code not in master:
+            rep.add("BLOCK", str(it.get("item_seq")), "ERP_CODE_NOT_IN_MASTER",
+                    f"料號 {code} 不存在於 ERP 主檔（疑似 AI 自行編造），請改為待對應或人工指定")
+
+
 def business_validate(data, rep: Report):
     info = data.get("project_info", {}) or {}
     items = data.get("bom_items", []) or []
@@ -173,14 +212,22 @@ def business_validate(data, rep: Report):
         if critical_pending:
             rep.add("BLOCK", seq, "PENDING_CRITICAL", f"關鍵欄位待確認：{', '.join(critical_pending)}（不可詢價/入ERP）")
         other_pending = [k for k in pending_fields if k not in RFQ_CRITICAL_FIELDS]
-        if other_pending:
-            rep.add("REVIEW", seq, "PENDING_FIELD", f"欄位待確認：{', '.join(other_pending)}")
+        # 重量只對「以重量計價」的鋼構件是採購關鍵；螺栓、零件等以件/組計價，缺重量只提醒
+        weight_keys = {"unit_weight_kg", "total_weight_kg", "weight_basis"}
+        weight_matters = it.get("supplier_category") == "鋼構廠"
+        soft = [k for k in other_pending if k in weight_keys and not weight_matters]
+        hard = [k for k in other_pending if k not in soft]
+        if hard:
+            rep.add("REVIEW", seq, "PENDING_FIELD", f"欄位待確認：{', '.join(hard)}")
+        if soft:
+            rep.add("WARN", seq, "PENDING_WEIGHT", "重量未標註（非以重量計價品項，不影響詢價）")
 
         flag = it.get("confidence_flag")
         if flag == "NEED_REVIEW":
             any_item_review = True
-            if not pending_fields:
-                rep.add("REVIEW", seq, "FLAGGED", "品項被標記 NEED_REVIEW")
+            already = any(i.item_seq == seq and i.level in ("BLOCK", "REVIEW") for i in rep.issues)
+            if not already:  # 解析端的疑慮一定保留，不因其他規則降級而被吃掉
+                rep.add("REVIEW", seq, "FLAGGED", "品項被解析端標記 NEED_REVIEW（原因見疑問清單）")
         elif flag == "OK" and [k for k in pending_fields if k != "erp_required_date"]:
             rep.add("REVIEW", seq, "FLAG_MISMATCH", "confidence_flag=OK 但仍有待確認欄位，旗標不一致")
         if pending_fields:
@@ -227,7 +274,7 @@ ITEM_COLUMNS = OrderedDict([
     ("unit", "單位"), ("quantity", "數量"), ("unit_weight_kg", "單重(kg)"),
     ("total_weight_kg", "總重(kg)"), ("weight_basis", "重量依據"),
     ("supplier_category", "供應商分類"), ("rfq_notes", "詢價備註"),
-    ("erp_required_date", "需求日期"), ("source_ref", "圖面出處"),
+    ("erp_required_date", "需求日期"), ("source_ref", "圖面出處"), ("erp_match_note", "料號比對說明"),
     ("confidence_flag", "信心旗標"),
 ])
 
@@ -292,7 +339,7 @@ def write_excel(data, rep: Report, path: Path):
     tot.font, tot.number_format = Font(bold=True), "#,##0.###"
     ws.freeze_panes = ws.cell(row=hdr_row + 1, column=3)
     ws.auto_filter.ref = f"A{hdr_row}:{get_column_letter(len(ITEM_COLUMNS) + 1)}{last}"
-    widths(ws, [6, 12, 18, 28, 12, 16, 6, 9, 10, 11, 10, 14, 30, 12, 14, 11, 8])
+    widths(ws, [6, 12, 18, 28, 12, 16, 6, 9, 10, 11, 10, 14, 30, 12, 14, 24, 11, 8])
 
     # Sheet 2：依供應商彙總
     ws2 = wb.create_sheet("供應商彙總")
@@ -354,16 +401,47 @@ ERP_COLUMNS = [
 ]
 
 
-def write_erp_csv(data, path: Path, encoding: str, exclude: set[str]):
+def _virtual(it, drawing_no):
+    d = str(it.get("erp_required_date", ""))
+    return {
+        "drawing_no": drawing_no,
+        "spec_full": " / ".join(x for x in [it.get("specification", ""), it.get("material", ""),
+                                             it.get("surface_treatment", "")] if x),
+        "supplier_code": SUPPLIER_CODE.get(it.get("supplier_category"), "OTH"),
+        "date_slash": d.replace("-", "/"),
+        "date_compact": d.replace("-", ""),
+        "erp_code_or_blank": "" if it.get("erp_item_code") in (UNMAPPED, PENDING) else it.get("erp_item_code", ""),
+    }
+
+
+def load_erp_columns(path: Path):
+    """templates/erp_columns.json：[{"header": "品號", "source": "erp_code_or_blank"}, {"header": "幣別", "const": "NTD"}]
+    source 可用任何 bom_items 欄位，或虛擬欄位 drawing_no / spec_full / supplier_code / date_slash /
+    date_compact / erp_code_or_blank。沒有設定檔時用內建欄位。"""
+    if path and Path(path).exists():
+        cols = json.loads(Path(path).read_text(encoding="utf-8"))
+        for c in cols:
+            if "header" not in c or ("source" not in c and "const" not in c):
+                raise ValueError(f"erp_columns.json 欄位定義錯誤：{c}")
+        return cols
+    return None
+
+
+def write_erp_csv(data, path: Path, encoding: str, exclude: set[str], columns=None):
     drawing_no = data["project_info"]["drawing_no"]
     rows = [it for it in data["bom_items"] if str(it.get("item_seq")) not in exclude]
     path.parent.mkdir(parents=True, exist_ok=True)
-    # cp950 遇到無法編碼的字會中斷 → 改用 replace 並回報
     with open(path, "w", newline="", encoding=encoding, errors="replace") as f:
         w = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
-        w.writerow([c for c, _ in ERP_COLUMNS])
-        for it in rows:
-            w.writerow([drawing_no if fn is None else fn(it) for _, fn in ERP_COLUMNS])
+        if columns:
+            w.writerow([c["header"] for c in columns])
+            for it in rows:
+                v = {**it, **_virtual(it, drawing_no)}
+                w.writerow([c["const"] if "const" in c else v.get(c["source"], "") for c in columns])
+        else:
+            w.writerow([c for c, _ in ERP_COLUMNS])
+            for it in rows:
+                w.writerow([drawing_no if fn is None else fn(it) for _, fn in ERP_COLUMNS])
     return len(rows)
 
 
@@ -494,9 +572,13 @@ def write_rfq_pdfs(data, out_dir: Path, cfg: dict, font_arg, exclude: set[str], 
 # ───────────────────────────── 主流程 ─────────────────────────────
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows 主控台預設 cp950，印中文 JSON 會炸
     ap = argparse.ArgumentParser(description="parsed_data.json → Excel / ERP CSV / RFQ PDF")
-    ap.add_argument("-i", "--input", default="./Output/parsed_data.json")
-    ap.add_argument("-o", "--out-dir", default="./Output")
+    ap.add_argument("-i", "--input", default=str(HERE / "03_Output" / "parsed_data.json"))
+    ap.add_argument("-o", "--out-dir", default=str(HERE / "03_Output"))
+    ap.add_argument("--erp-master", default=str(DEFAULT_MASTER), help="ERP 料號主檔 CSV（存在才檢核）")
+    ap.add_argument("--erp-columns", default=str(DEFAULT_ERP_COLUMNS), help="ERP 匯入欄位對照 JSON")
     ap.add_argument("--schema", default=str(DEFAULT_SCHEMA))
     ap.add_argument("--config", default=str(DEFAULT_CONFIG), help="公司抬頭/聯絡人/報價條款 JSON")
     ap.add_argument("--font", help="RFQ PDF 中文字型 .ttf/.ttc 路徑（亦可用環境變數 RFQ_FONT）")
@@ -545,6 +627,15 @@ def main(argv=None):
         summary["issues"] = [i.as_dict() for i in rep.issues]
         return finish(1)  # 結構壞到無法安全產出
     business_validate(data, rep)
+    try:
+        master = load_master(Path(args.erp_master)) if args.erp_master else None
+        erp_columns = load_erp_columns(Path(args.erp_columns)) if args.erp_columns else None
+    except (ValueError, json.JSONDecodeError) as e:
+        summary["issues"] = [i.as_dict() for i in rep.issues] + [
+            {"level": "BLOCK", "code": "BAD_CONFIG", "message": str(e)}]
+        return finish(1)
+    if master is not None:
+        master_validate(data, master, rep)
 
     blocked = rep.items_with("BLOCK")
     summary["status"] = "NEED_REVIEW" if rep.needs_review else "PASS"
@@ -579,7 +670,7 @@ def main(argv=None):
         csv_path = out / f"{stem}_ERP匯入.csv"
         # ERP 是最難回滾的一端：BLOCK 與 REVIEW 品項一律不進 ERP；RFQ 只排除 BLOCK（草稿詢價可先問價）
         erp_exclude = rep.items_with("BLOCK", "REVIEW")
-        n = write_erp_csv(data, csv_path, args.erp_encoding, exclude=erp_exclude)
+        n = write_erp_csv(data, csv_path, args.erp_encoding, exclude=erp_exclude, columns=erp_columns)
         summary["files"]["erp_csv"] = str(csv_path)
         summary["counts"]["erp_rows"] = n
         summary["counts"]["erp_excluded"] = sorted(erp_exclude)

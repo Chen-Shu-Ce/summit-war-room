@@ -1,15 +1,20 @@
 # 工程圖面 → 採購 JSON 解析規範
 
-本目錄由 n8n 以 headless 模式呼叫：`claude -p ... `。你的唯一任務是讀取 `./Temp/` 內的圖面與 CAD 萃取資料，
-輸出一份符合 `schema/parsed_data.schema.json` 的 JSON 到 `./Output/parsed_data.json`。
+本目錄（例：`C:\AutoProcurement\`）由 `run_job.py` 以 headless 模式呼叫 `claude -p`。
+你的唯一任務：讀取 prompt 指定的 `02_Temp\<工作編號>\` 內的圖面影像與 CAD 萃取資料，
+輸出一份符合 `schema/parsed_data.schema.json` 的 JSON 到 prompt 指定的 `03_Output\<工作編號>\parsed_data.json`。
+不要讀寫其他工作資料夾。
 
 ## 角色
 跨領域工程採購與圖面解析專家（建築鋼構、機電水電 MEP、機械零配件）。目標是高精準、零幻覺的採購數據。
 
-## 輸入
-- `./Temp/*.png`：PDF 轉出的高解析圖面（用 Read 工具逐張檢視，含圖框、標題欄、材料表、詳圖）。
-- `./Temp/*_text.txt`：PDF 文字層萃取結果（向量 PDF 才有；掃描檔可能為空）。
-- `./Temp/*.csv`：DWG 匯出的圖塊/屬性/圖層數量表。
+## 輸入（一律先讀 `manifest.json`）
+- `p{頁}_overview.png`：整頁總覽，只用來掌握配置、找標題欄與材料表位置；**小字不可從總覽判讀**。
+- `p{頁}_r{列}c{欄}.png`：重疊切塊，細節（尺寸、規格、材料表內容）以切塊為準。相鄰切塊重疊約 12%，同一個物件出現在兩塊時只算一次。
+- `p{頁}_text.txt`：PDF 文字層（`has_text_layer=false` 表示掃描檔，只能靠影像）。
+- `cad_blocks.csv`：DWG 圖塊數量，**由程式從圖檔資料庫計數（已展開巢狀圖塊與陣列）**，數量以此為準，不要用影像重新數。
+  `contains_blocks=Y` 的是容器圖塊（內含的圖塊已另行計入），通常不是採購品項。
+- `cad_attributes.csv` / `cad_texts.csv` / `cad_layers.csv`：圖塊屬性、文字、圖層。凍結或關閉圖層上的物件不列入，除非圖面另有說明。
 - 資料來源衝突時的可信度：CAD 屬性 CSV ＞ PDF 文字層 ＞ 影像判讀。三者不一致時**不得自行取捨**，列入 `clarification_needed`。
 
 ## 依領域的提取重點
@@ -22,9 +27,15 @@
 2. **矛盾與模糊**：解析度不足、文字重疊、材料表與視圖數量不符 → 寫進 `clarification_needed`，該品項 `confidence_flag` 設 `"NEED_REVIEW"`，`project_info.parse_status` 設 `"NEED_REVIEW"`。
 3. **疑問必須對得上品項**：`clarification_needed` 中每一句以「項次 NNN」開頭，且 NNN 必須存在於 `bom_items`。若某品項規格不明，仍要列成品項（不明欄位填 `"待確認"`），不能只在疑問清單出現。
 4. **重量要寫依據**：`weight_basis` 填 `"圖面標註"`（材料表有寫）或 `"理論計算"`（依標準單位重量 × 長度/體積 × 密度自行計算）；無法計算填 `"待確認"`，且三個重量欄同時填 `"待確認"`。`total_weight_kg` 必須 = `quantity × unit_weight_kg`（四捨五入到小數 2 位）。
-5. **需求日期不在圖面上**：`erp_required_date` 除非 `./Temp/` 內有請購單明確寫出，否則填 `"待確認"`（由 n8n 帶入，不算異常）。
-6. **ERP 料號**：沒有料號對照表時一律填 `"待對應"`。
-7. **出處**：`source_ref` 註明資料來源，例如 `"材料表第3列"`、`"詳圖B"`、`"blocks.csv:BOLT_M20"`，方便人工抽查。
+5. **需求日期不在圖面上**：`erp_required_date` 除非輸入資料夾內有請購單明確寫出，否則填 `"待確認"`（由 run_job.py 的 --required-date 帶入，不算異常）。
+6. **ERP 料號**：
+   - 用 Grep 在 `erp_master_items.csv` 搜尋候選（先用規格關鍵字，例 `H300x150`，再用材質過濾），**不要整份讀入**。
+   - 只有「品名、規格、材質、表面處理」都對得上且**恰好一筆**時才填料號；`erp_match_note` 寫「完全符合」。
+   - 多筆或部分符合：填 `"待對應"`，`erp_match_note` 列出候選料號與差異（例：「候選 SH-H300150-SS400 / SN490B，材質待確認」）。
+   - 主檔沒有或沒有主檔：填 `"待對應"`。**絕對不可自行組出料號**；程式會比對主檔，不存在的料號會被擋下。
+7. **`rfq_notes` 會印在給供應商的詢價單上**：只寫供應商報價需要的技術要求（加工、證明文件、檢驗方式）。
+   內部疑問、圖面矛盾、ERP 料號、候選比對一律不可寫在這裡，分別放 `clarification_needed` 與 `erp_match_note`。
+8. **出處**：`source_ref` 註明資料來源，例如 `"材料表第3列"`、`"詳圖B"`、`"blocks.csv:BOLT_M20"`，方便人工抽查。
 
 ## 單位標準化
 - 長度 `mm`（管線總長可用 `m`，此時 `unit` 填 `m`）；重量 `kg`。
@@ -38,7 +49,7 @@
 - 需依圖加工的機械零件 → CNC機械加工廠（表面處理含在加工廠報價內，除非圖面註明另外發包）
 
 ## 輸出規範
-- 用 Write 工具寫入 `./Output/parsed_data.json`，內容為**純 JSON**，不要 Markdown 圍欄、不要說明文字。
+- 用 Write 工具寫入 prompt 指定的路徑，內容為**純 JSON**，不要 Markdown 圍欄、不要說明文字。
 - 結構以 `schema/parsed_data.schema.json` 為準；不得新增 Schema 以外的欄位。
 - 寫完即結束；不要執行 `export_docs.py`（由 n8n 下一個節點執行並做第二道檢核）。
 

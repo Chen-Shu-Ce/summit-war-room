@@ -1,0 +1,12 @@
+[
+  {"header": "品號",       "source": "erp_code_or_blank"},
+  {"header": "品名",       "source": "item_name"},
+  {"header": "規格",       "source": "spec_full"},
+  {"header": "單位",       "source": "unit"},
+  {"header": "請購數量",   "source": "quantity"},
+  {"header": "需求日期",   "source": "date_compact"},
+  {"header": "幣別",       "const": "NTD"},
+  {"header": "專案代號",   "const": ""},
+  {"header": "來源圖號",   "source": "drawing_no"},
+  {"header": "備註",       "source": "rfq_notes"}
+]

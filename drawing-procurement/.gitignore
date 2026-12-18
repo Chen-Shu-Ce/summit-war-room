@@ -1,3 +1,8 @@
-Temp/
-Output/
+01_Input/*
+02_Temp/*
+03_Output/*
+04_Archive/*
+!*/.gitkeep
+erp_master_items.csv
+templates/erp_columns.json
 __pycache__/
