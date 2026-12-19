@@ -148,12 +148,14 @@ def run_py(script: str, args: list[str], timeout: int):
 
 
 def run_claude(prompt: str, claude_bin: str, max_turns: int, timeout: int):
-    cmd = [claude_bin, "-p", prompt,
+    # prompt 走 stdin 而不是命令列參數：Windows 上 npm 版 claude 是 claude.cmd，
+    # 經過 cmd.exe 時多行/中文/引號參數可能被截斷或誤解析；stdin 在各平台都完整送達。
+    cmd = [claude_bin, "-p",
            "--allowedTools", "Read,Write,Grep,Glob",   # 不給 Bash：解析不需要執行指令
            "--output-format", "json", "--max-turns", str(max_turns)]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, cwd=ROOT)  # cwd=ROOT 才會載入 ROOT\CLAUDE.md
+        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, cwd=ROOT)  # cwd=ROOT 才會載入 ROOT\CLAUDE.md
     except subprocess.TimeoutExpired:
         return {"is_error": True, "subtype": "timeout", "message": f"Claude 超過 {timeout} 秒未完成"}
     except FileNotFoundError:

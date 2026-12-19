@@ -6,3 +6,4 @@
 erp_master_items.csv
 templates/erp_columns.json
 __pycache__/
+selftest_report.json

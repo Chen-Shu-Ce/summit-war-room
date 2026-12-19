@@ -28,6 +28,23 @@ pip install pymupdf ezdxf openpyxl reportlab jsonschema
 - 讀 `.dwg` 需要另外安裝免費的 [ODA File Converter](https://www.opendesign.com/guestfiles/oda_file_converter)。`.dxf` 不需要。
 - RFQ PDF 用的中文字型會自動尋找；Windows 會找到微軟正黑體。
 
+## 部署前自我檢查（請在跑 n8n 的那台電腦上執行）
+
+```bash
+python C:\AutoProcurement\selftest.py
+```
+
+```bash
+python C:\AutoProcurement\selftest.py --with-claude
+```
+
+- 第一個指令檢查環境（套件、中文字型、claude 指令、ODA、資料夾權限），並在「含空格與中文」的暫存路徑跑完整流程，不呼叫 Claude、不花錢。
+- 第二個指令再加跑一次真實 Claude 解析（約 US$0.5），用來確認登入狀態。
+- 請用 **n8n 的執行帳號**跑一次：n8n 以服務方式執行時，帳號和您平常登入的帳號不同，這是最常出事的地方。
+- 結果會寫在 `selftest_report.json`。
+
+> ⚠️ 此 repo 是公開的。真實圖面、`erp_master_items.csv`、填了真實資料的 `templates/company.json` 都不要 commit。前兩者已列在 `.gitignore`；company.json 請只在部署機上修改。
+
 ## n8n：只要 4 個節點
 
 ```
