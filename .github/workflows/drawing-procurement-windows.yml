@@ -1,0 +1,45 @@
+name: drawing-procurement selftest (Windows)
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["drawing-procurement/**", ".github/workflows/drawing-procurement-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: drawing-procurement
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python packages
+        run: python -m pip install --disable-pip-version-check pymupdf ezdxf openpyxl reportlab jsonschema
+
+      # npm 版在 Windows 會裝成 claude.cmd 批次檔：這是最容易出參數問題的安裝方式，所以刻意測它
+      - name: Install Claude Code CLI (npm, no credentials)
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Run selftest
+        run: python selftest.py --ci
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-report-windows
+          path: drawing-procurement/selftest_report.json

@@ -1,0 +1,60 @@
+{
+  "project_info": {
+    "drawing_no": "A-102-REV3",
+    "drawing_title": "二廠鋼構二樓平台及機電配置圖",
+    "engineering_domain": "建築鋼構 / 機電混合",
+    "parse_status": "OK",
+    "clarification_needed": []
+  },
+  "bom_items": [
+    {
+      "item_seq": "001",
+      "erp_item_code": "HB-F8T-M20-65-HDG",
+      "item_name": "高張力六角螺栓組",
+      "specification": "M20 x 65L (含1螺帽2墊圈)",
+      "material": "F8T",
+      "surface_treatment": "熱浸鍍鋅",
+      "unit": "組",
+      "quantity": 240,
+      "unit_weight_kg": 0.35,
+      "total_weight_kg": 84.0,
+      "supplier_category": "五金標準品",
+      "rfq_notes": "需附材質證明書 (Mill Sheet)",
+      "erp_required_date": "待確認",
+      "confidence_flag": "OK"
+    },
+    {
+      "item_seq": "002",
+      "erp_item_code": "SH-H300150-SN490B",
+      "item_name": "H型鋼主梁",
+      "specification": "H300 x 150 x 6.5 x 9 x 6000L",
+      "material": "SN490B",
+      "surface_treatment": "紅丹防鏽底漆二度",
+      "unit": "支",
+      "quantity": 12,
+      "unit_weight_kg": 220.2,
+      "total_weight_kg": 2642.4,
+      "supplier_category": "鋼構廠",
+      "rfq_notes": "含兩端開孔加工，依圖面詳圖 B 施作",
+      "erp_required_date": "待確認",
+      "confidence_flag": "OK",
+      "weight_basis": "理論計算"
+    },
+    {
+      "item_seq": "003",
+      "erp_item_code": "待對應",
+      "item_name": "馬達固定座法蘭盤",
+      "specification": "OD180 x ID65 x 15T，6-M10 攻牙",
+      "material": "S45C",
+      "surface_treatment": "染黑處理",
+      "unit": "件",
+      "quantity": 20,
+      "unit_weight_kg": 2.4,
+      "total_weight_kg": 48.0,
+      "supplier_category": "CNC機械加工廠",
+      "rfq_notes": "平面度 0.05mm，圓周偏轉 0.02mm",
+      "erp_required_date": "待確認",
+      "confidence_flag": "OK"
+    }
+  ]
+}
