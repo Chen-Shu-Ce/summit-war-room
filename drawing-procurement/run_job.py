@@ -164,6 +164,11 @@ def run_claude(prompt: str, claude_bin: str, max_turns: int, timeout: int):
         env = json.loads(p.stdout.strip().splitlines()[-1])
     except (json.JSONDecodeError, IndexError):
         return {"is_error": True, "subtype": "bad_output", "message": (p.stderr or p.stdout)[-500:]}
+    result_text = str(env.get("result", ""))
+    if env.get("is_error") and any(k in result_text.lower() for k in ("not logged in", "/login", "invalid api key")):
+        return {"is_error": True, "subtype": "not_authenticated",
+                "message": "Claude 未登入：請用 n8n 的執行帳號在終端機執行一次 claude 完成登入，"
+                           "或設定環境變數 ANTHROPIC_API_KEY（無人值守建議）"}
     return {"is_error": bool(env.get("is_error")) or p.returncode != 0, "subtype": env.get("subtype"),
             "num_turns": env.get("num_turns"), "total_cost_usd": env.get("total_cost_usd"),
             "message": "" if not env.get("is_error") else str(env.get("result", ""))[-500:]}

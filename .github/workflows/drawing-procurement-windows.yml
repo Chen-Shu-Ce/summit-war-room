@@ -4,8 +4,6 @@ on:
   push:
     branches: ["claude/**"]
     paths: ["drawing-procurement/**", ".github/workflows/drawing-procurement-windows.yml"]
-  pull_request:
-    paths: ["drawing-procurement/**", ".github/workflows/drawing-procurement-windows.yml"]
   workflow_dispatch:
 
 permissions:

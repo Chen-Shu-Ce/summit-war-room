@@ -289,6 +289,8 @@ def check_claude_invocation():
     res = rj.run_claude("測試第一行\n第二行：請回覆 OK\n含\"引號\"與 & | < > 特殊字元", claude, 1, 180)
     sub = res.get("subtype")
     ok = sub not in ("not_found", "bad_output", "timeout")
+    if sub == "not_authenticated":
+        record(g, "未登入時的錯誤訊息", "PASS", res.get("message"))
     record(g, "多行中文 prompt 經 stdin 傳入", "PASS" if ok else "FAIL",
            f"subtype={sub} is_error={res.get('is_error')} {res.get('message', '')[:200]}")
 
